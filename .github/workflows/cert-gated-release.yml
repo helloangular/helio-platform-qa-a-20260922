@@ -1,0 +1,112 @@
+# Helio certification: a release with a Helio approval gate. It deploys nothing and uses no stored secrets.
+# Helio starts one run per stage. The gate job never runs here: people sign it in Helio.
+name: Certification gated release
+run-name: ${{ inputs.helio_execution_id || format('Certification gated release {0}', github.run_number) }}
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: GitHub environment this release targets
+        type: string
+        required: false
+        default: cert-gated-release
+      helio_execution_id:
+        description: Helio execution id of this stage
+        type: string
+        required: false
+        default: ''
+      helio_release_id:
+        description: Helio release id
+        type: string
+        required: false
+        default: ''
+      helio_stage_id:
+        description: The one stage this run may execute
+        type: string
+        required: false
+        default: ''
+      release_version:
+        description: Release version
+        type: string
+        required: false
+        default: ''
+      workflow_revision:
+        description: Commit that Helio approved
+        type: string
+        required: false
+        default: ''
+permissions:
+  contents: read
+jobs:
+  build:
+    name: Build
+    if: ${{ inputs.helio_stage_id == 'build' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      WANT: ${{ inputs.workflow_revision }}
+      RELEASE_ID: ${{ inputs.helio_release_id }}
+    steps:
+      - name: Refuse a run of another commit
+        run: |
+          if [ -n "$WANT" ] && [ "$WANT" != "$GITHUB_SHA" ]; then echo "::error::This run is not the commit Helio approved"; exit 1; fi
+          [[ "$RELEASE_ID" =~ ^[0-9a-fA-F-]{36}$ ]]
+      - uses: actions/checkout@v4
+      - name: Package the source
+        run: git archive --format=tar --output=package.tar HEAD && sha256sum package.tar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cert-package-${{ inputs.helio_release_id }}
+          path: package.tar
+          retention-days: 7
+          overwrite: true
+  release-approval-gate:
+    name: Release approval gate
+    needs: build
+    if: ${{ github.event_name != 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "People decide this gate in Helio."
+  release:
+    name: Release
+    needs: release-approval-gate
+    if: ${{ !cancelled() && inputs.helio_stage_id == 'release' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: ${{ inputs.environment }}
+    permissions:
+      actions: read
+      contents: read
+      deployments: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      WANT: ${{ inputs.workflow_revision }}
+      TARGET: ${{ inputs.environment }}
+      EXECUTION_ID: ${{ inputs.helio_execution_id }}
+      RELEASE_ID: ${{ inputs.helio_release_id }}
+    steps:
+      - name: Refuse a run of another commit
+        run: |
+          if [ -n "$WANT" ] && [ "$WANT" != "$GITHUB_SHA" ]; then echo "::error::This run is not the commit Helio approved"; exit 1; fi
+          [[ "$RELEASE_ID" =~ ^[0-9a-fA-F-]{36}$ ]] && [[ -n "$EXECUTION_ID" ]]
+      - name: Read the package that this release built
+        id: package
+        run: |
+          set -euo pipefail
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=cert-package-$RELEASE_ID&per_page=100" --jq '.artifacts | map(select(.expired == false)) | sort_by(.created_at) | last | .id // empty')
+          [[ -n "$id" ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > package.zip
+          unzip -q package.zip
+          echo "digest=sha256:$(sha256sum package.tar | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Record a harmless release
+        run: echo "Released revision $GITHUB_SHA to $TARGET. Nothing was deployed."
+      - name: Publish Helio release evidence
+        env:
+          DIGEST: ${{ steps.package.outputs.digest }}
+          ROLLBACK_WORKFLOW_ID: .github/workflows/cert-gated-release.yml
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          jq -n --arg ref "$GITHUB_SHA" --arg env "$TARGET" --arg e "$EXECUTION_ID" --arg r "$RELEASE_ID" --arg d "$DIGEST" --arg w "$ROLLBACK_WORKFLOW_ID" \
+            '{ref:$ref, auto_merge:false, required_contexts:[], environment:$env, task:"helio-forward-release", payload:{schema_version:1, helio_execution_id:$e, release_id:$r, artifact_uri:("cert-package.tar@" + $d), artifact_digest:$d, rollback_workflow_id:$w, workflow_revision:$ref}}' > evidence.json
+          gh api --method POST "repos/$GITHUB_REPOSITORY/deployments" --input evidence.json > /dev/null
