@@ -1,0 +1,6 @@
+schema_version: 1
+service_id: 82ff850a-3874-4a47-b532-6585501fe59b
+owner_group_id: cert-team-a
+declares_no_api: true
+docs:
+  overview: docs/certification-release.md

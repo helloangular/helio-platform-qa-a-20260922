@@ -1,0 +1,10 @@
+{
+  "name": "certification-release-service",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Dependency list of the Helio certification test service. Nothing is deployed.",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "ms": "2.1.3"
+  }
+}
