@@ -1,0 +1,38 @@
+# Helio certification: one harmless release workflow. It deploys nothing and uses no secrets.
+name: Certification release
+run-name: ${{ inputs.helio_execution_id || format('Certification release {0}', github.run_number) }}
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: GitHub environment this release targets
+        type: string
+        required: false
+        default: cert-release
+      helio_execution_id:
+        description: Helio execution id; empty when a person starts the run
+        type: string
+        required: false
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: cert-release
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the source revision
+        run: echo "Built revision $GITHUB_SHA"
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Record a harmless release
+        env:
+          TARGET: ${{ inputs.environment }}
+        run: echo "Released revision $GITHUB_SHA to $TARGET. Nothing was deployed."
